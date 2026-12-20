@@ -1,0 +1,11 @@
+[package]
+name = "rattle-prop"
+version = "0.1.0"
+license = "Apache-2.0"
+repository = "https://github.com/danieljohnmorris/rattle-prop"
+edition = "2026"
+root = "crates/prop/src/lib.rt"
+
+[dependencies]
+rattle_async = { version = "0.5.0" }
+rattle_prop_core = { path = "crates/core" }

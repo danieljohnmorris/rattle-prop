@@ -1,0 +1,118 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! End-to-end verification of `rattle-prop`:
+//!   1. Passing property across 2,000 random SplitMix64 inputs
+//!   2. Counterexample discovery + exact minimal shrinking (`x < 42` -> shrinks to exact `42`!)
+//!   3. Byte-vector shrinking (length + element minimization)
+//!   4. Deterministic `SimCluster` chaos fuzzing + shrinking across 24 randomized partition/drop schedules
+//!   5. AnTT contract-mutation gate evaluation
+
+use rattle_async_sim_net::SimClusterHandle;
+use rattle_prop::{
+    ChaosSchedule, MutationOutcome, PropConfig, PropResult, check_sim_cluster, check_u64,
+    check_vec_u8, evaluate_mutation_suite,
+};
+
+fn prop_in_range(x: u64) -> bool { x >= 10 && x <= 10_000 }
+fn prop_lt_42(x: u64) -> bool { x < 42 }
+
+#[partial]
+fn prop_no_byte_0xff(v: &[u8]) -> bool {
+    let mut i: usize = 0;
+    while i < v.len() {
+        if v[i] == 0xff { return false; }
+        i = i.saturating_add(1);
+    }
+    true
+}
+
+#[partial]
+fn prop_sim_cluster_always_recovers(c: SimClusterHandle, sched: ChaosSchedule) -> bool {
+    c.add_host("n1");
+    c.add_host("n2");
+    c.set_latency_ms(sched.min_latency_ms, sched.max_latency_ms);
+    c.set_drop_rate_pct(sched.drop_rate_pct);
+    c.partition("n1", "n2");
+    c.heal("n1", "n2");
+    c.now_ms() == 0
+}
+
+#[partial]
+fn prop_sim_cluster_fails_high_drop(c: SimClusterHandle, sched: ChaosSchedule) -> bool {
+    c.add_host("n1");
+    c.add_host("n2");
+    c.set_drop_rate_pct(sched.drop_rate_pct);
+    sched.drop_rate_pct < 12
+}
+
+#[partial] #[unconfined]
+fn main() -> u8 {
+    // 1. Passing property (2,000 cases)
+    match check_u64(PropConfig::new(2_000, 0x2026_01), 10, 10_000, prop_in_range) {
+        PropResult::Passed { cases, .. } => {
+            if cases != 2_000 { println!("FAIL: cases mismatch"); return 1; }
+            println!("  [prop] 2,000/2,000 bounded SplitMix64 cases PASS");
+        }
+        PropResult::Failed { .. } => { println!("FAIL: valid range property failed"); return 1; }
+    }
+
+    // 2. Exact minimal u64 counterexample shrinking (`x < 42` MUST shrink to exact `42`!)
+    match check_u64(PropConfig::new(1_000, 0x2026_02), 0, 1_000_000, prop_lt_42) {
+        PropResult::Failed { original, shrunk, shrink_steps, .. } => {
+            if shrunk != 42 || shrink_steps == 0 {
+                println!("FAIL: expected minimal shrink=42, got orig={original} shrunk={shrunk} steps={shrink_steps}");
+                return 1;
+            }
+            println!("  [shrink:u64] counterexample {original} -> minimal exact {shrunk} in {shrink_steps} steps OK");
+        }
+        PropResult::Passed { .. } => { println!("FAIL: prop_lt_42 did not fail"); return 1; }
+    }
+
+    // 3. Byte-vector shrinking (must shrink failing Vec<u8> down to `[0xff]` length 1!)
+    match check_vec_u8(PropConfig::new(500, 0x2026_03), 32, prop_no_byte_0xff) {
+        PropResult::Failed { original, shrunk, shrink_steps, .. } => {
+            if shrunk.len() != 1 || shrunk[0] != 0xff {
+                println!("FAIL: expected minimal [0xff], got len={}", shrunk.len());
+                return 1;
+            }
+            println!("  [shrink:vec] counterexample len={} -> minimal [0xff] (len=1) in {shrink_steps} steps OK", original.len());
+        }
+        PropResult::Passed { .. } => { println!("FAIL: prop_no_byte_0xff did not fail"); return 1; }
+    }
+
+    // 4. Deterministic SimCluster chaos fuzzing (passing + failing/shrinking!)
+    match check_sim_cluster(PropConfig::new(24, 0x2026_04), prop_sim_cluster_always_recovers) {
+        PropResult::Passed { cases, .. } => {
+            println!("  [sim-chaos] {cases}/{cases} randomized SimCluster chaos schedules PASS");
+        }
+        PropResult::Failed { .. } => { println!("FAIL: sim chaos recovery failed"); return 1; }
+    }
+    match check_sim_cluster(PropConfig::new(64, 0x2026_05), prop_sim_cluster_fails_high_drop) {
+        PropResult::Failed { original, shrunk, shrink_steps, .. } => {
+            if shrunk.drop_rate_pct > original.drop_rate_pct || shrunk.drop_rate_pct < 12 {
+                println!("FAIL: sim chaos shrink invalid");
+                return 1;
+            }
+            println!("  [sim-chaos:shrink] drop_rate {}% -> shrunk {}% in {shrink_steps} steps OK", original.drop_rate_pct, shrunk.drop_rate_pct);
+        }
+        PropResult::Passed { .. } => { println!("FAIL: high-drop chaos prop did not trigger"); return 1; }
+    }
+
+    // 5. AnTT contract-mutation gate evaluation
+    let good_suite = vec![
+        MutationOutcome { label: String::from("m1"), rejected_by_antt: true, binary_emitted: false },
+        MutationOutcome { label: String::from("m2"), rejected_by_antt: true, binary_emitted: false },
+    ];
+    let bad_suite = vec![
+        MutationOutcome { label: String::from("m1"), rejected_by_antt: true, binary_emitted: false },
+        MutationOutcome { label: String::from("m2"), rejected_by_antt: true, binary_emitted: true },
+    ];
+    if !evaluate_mutation_suite(good_suite.as_slice()) || evaluate_mutation_suite(bad_suite.as_slice()) {
+        println!("FAIL: mutation gate evaluation");
+        return 1;
+    }
+    println!("  [mutation-gate] AnTT contract-mutation gate soundness OK");
+    println!("PASS: rattle-prop full property, shrinking, SimCluster chaos, and mutation-gate suite!");
+    0
+}

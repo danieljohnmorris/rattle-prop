@@ -1,0 +1,13 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! `rattle_prop_core`: zero-OS-dep, AnTT-verified property-testing & terminating-shrinking core.
+
+pub mod laws;
+pub mod prng;
+
+pub use crate::laws::{
+    ShrinkLenStep, ShrinkStep, mutation_gate_ok, range_map_u64, shrink_len_step, shrink_u64_step,
+    verdict_step,
+};
+pub use crate::prng::{SplitMix64, shrink_u64_candidates, shrink_vec_u8_candidates};

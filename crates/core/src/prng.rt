@@ -1,0 +1,108 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! Deterministic SplitMix64 PRNG and provably terminating binary-search shrink candidate generators
+//! wired directly to AnTT-proved `laws.rt`.
+
+use crate::laws::{range_map_u64, shrink_len_step, shrink_u64_step};
+
+/// Deterministic SplitMix64 PRNG (zero OS deps, bit-for-bit reproducible from `seed`).
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub struct SplitMix64 {
+    state: u64,
+}
+
+impl SplitMix64 {
+    pub fn new(seed: u64) -> SplitMix64 {
+        SplitMix64 { state: if seed == 0 { 0x9e37_79b9_7f4a_7c15 } else { seed } }
+    }
+
+    pub fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// Generate a value strictly within `[lo, hi]` using AnTT-proved `range_map_u64`.
+    pub fn gen_range(&mut self, lo: u64, hi: u64) -> u64 {
+        let raw = self.next_u64();
+        if lo >= hi { return lo; }
+        if hi - lo >= 1_000_000_000_000 {
+            let span = hi.saturating_sub(lo).saturating_add(1);
+            return lo.saturating_add(raw % span);
+        }
+        range_map_u64(raw, lo, hi)
+    }
+
+    pub fn gen_bool(&mut self) -> bool { (self.next_u64() & 1) != 0 }
+
+    #[partial]
+    pub fn gen_bytes(&mut self, max_len: usize) -> Vec<u8> {
+        let len = self.gen_range(0, max_len as u64) as usize;
+        let mut out = Vec::with_capacity(len);
+        let mut i: usize = 0;
+        while i < len {
+            out.push((self.next_u64() & 0xff) as u8);
+            i = i.saturating_add(1);
+        }
+        out
+    }
+}
+
+/// Produce strictly smaller `u64` shrink candidates toward `target` using AnTT-proved `shrink_u64_step`.
+#[partial]
+pub fn shrink_u64_candidates(x: u64, target: u64) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    if x <= target { return out; }
+    out.push(target);
+    let mut cur = x;
+    let mut guard: u32 = 0;
+    while cur > target && guard < 64 {
+        let st = shrink_u64_step(cur, target);
+        if st.next > target && st.next < x { out.push(st.next); }
+        if st.done == 1 || st.next == cur { break; }
+        cur = st.next;
+        guard = guard.saturating_add(1);
+    }
+    if x > target.saturating_add(1) {
+        out.push(x.saturating_sub(1));
+    }
+    out
+}
+
+/// Produce strictly shorter / smaller `Vec<u8>` shrink candidates using AnTT-proved `shrink_len_step` & `shrink_u64_step`.
+#[partial]
+pub fn shrink_vec_u8_candidates(v: &[u8]) -> Vec<Vec<u8>> {
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    if v.is_empty() { return out; }
+    out.push(Vec::new());
+    let st = shrink_len_step(v.len() as u32);
+    let half = st.next_len as usize;
+    if half > 0 && half < v.len() {
+        out.push(v[..half].to_vec());
+        out.push(v[half..].to_vec());
+    }
+    // Single-element removal
+    let mut i: usize = 0;
+    while i < v.len() && i < 16 {
+        let mut removed = Vec::with_capacity(v.len().saturating_sub(1));
+        removed.extend_from_slice(&v[..i]);
+        if i.saturating_add(1) < v.len() { removed.extend_from_slice(&v[i.saturating_add(1)..]); }
+        out.push(removed);
+        i = i.saturating_add(1);
+    }
+    // Single-element value shrink toward 0
+    let mut j: usize = 0;
+    while j < v.len() && j < 16 {
+        if v[j] > 0 {
+            let ns = shrink_u64_step(v[j] as u64, 0);
+            let mut copy = v.to_vec();
+            copy[j] = (ns.next & 0xff) as u8;
+            out.push(copy);
+        }
+        j = j.saturating_add(1);
+    }
+    out
+}

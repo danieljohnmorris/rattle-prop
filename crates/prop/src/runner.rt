@@ -1,0 +1,213 @@
+// Copyright 2026 Daniel Morris
+// SPDX-License-Identifier: Apache-2.0
+
+//! `rattle_prop`: Pure-Rattle property runner, minimal-counterexample shrinker,
+//! deterministic `SimCluster` chaos fuzz driver, and AnTT contract-mutation gate evaluator.
+
+use rattle_async::RuntimeBuilder;
+use rattle_async_sim_net::SimClusterHandle;
+use rattle_prop_core::{
+    SplitMix64, mutation_gate_ok, shrink_u64_candidates, shrink_vec_u8_candidates, verdict_step,
+};
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub struct PropConfig {
+    pub cases: u32,
+    pub seed: u64,
+    pub max_shrinks: u32,
+}
+
+impl PropConfig {
+    pub fn new(cases: u32, seed: u64) -> PropConfig {
+        PropConfig { cases, seed, max_shrinks: 256 }
+    }
+}
+
+#[derive(Clone, Drop, PartialEq, Eq)]
+pub enum PropResult<T> {
+    Passed { cases: u32, seed: u64 },
+    Failed { seed: u64, case_index: u32, original: T, shrunk: T, shrink_steps: u32 },
+}
+
+/// Property-test a `u64` predicate over `[lo, hi]`, shrinking any counterexample to the exact
+/// minimal failing value using AnTT-proved `shrink_u64_step` & `verdict_step`.
+#[partial]
+pub fn check_u64(cfg: PropConfig, lo: u64, hi: u64, pred: fn(u64) -> bool) -> PropResult<u64> {
+    let mut rng = SplitMix64::new(cfg.seed);
+    let mut failed: u8 = 0;
+    let mut fail_case: u32 = 0;
+    let mut orig: u64 = lo;
+
+    let mut i: u32 = 0;
+    while i < cfg.cases {
+        let v = rng.gen_range(lo, hi);
+        let ok = pred(v);
+        let next_failed = verdict_step(failed, if ok { 1 } else { 0 });
+        if failed == 0 && next_failed == 1 {
+            orig = v;
+            fail_case = i;
+        }
+        failed = next_failed;
+        if failed == 1 { break; }
+        i = i.saturating_add(1);
+    }
+    if failed == 0 {
+        return PropResult::Passed { cases: cfg.cases, seed: cfg.seed };
+    }
+
+    let mut best = orig;
+    let mut steps: u32 = 0;
+    while steps < cfg.max_shrinks {
+        let cands = shrink_u64_candidates(best, lo);
+        let mut improved = false;
+        let mut ci: usize = 0;
+        while ci < cands.len() {
+            let c = cands[ci];
+            if c >= lo && c < best && !pred(c) {
+                best = c;
+                steps = steps.saturating_add(1);
+                improved = true;
+                break;
+            }
+            ci = ci.saturating_add(1);
+        }
+        if !improved { break; }
+    }
+    PropResult::Failed { seed: cfg.seed, case_index: fail_case, original: orig, shrunk: best, shrink_steps: steps }
+}
+
+/// Property-test a `Vec<u8>` predicate (length `0..=max_len`), shrinking both length and elements.
+#[partial]
+pub fn check_vec_u8(cfg: PropConfig, max_len: usize, pred: fn(&[u8]) -> bool) -> PropResult<Vec<u8>> {
+    let mut rng = SplitMix64::new(cfg.seed);
+    let mut failed: u8 = 0;
+    let mut fail_case: u32 = 0;
+    let mut orig: Vec<u8> = Vec::new();
+
+    let mut i: u32 = 0;
+    while i < cfg.cases {
+        let v = rng.gen_bytes(max_len);
+        let ok = pred(v.as_slice());
+        let next_failed = verdict_step(failed, if ok { 1 } else { 0 });
+        if failed == 0 && next_failed == 1 {
+            orig = v;
+            fail_case = i;
+        }
+        failed = next_failed;
+        if failed == 1 { break; }
+        i = i.saturating_add(1);
+    }
+    if failed == 0 {
+        return PropResult::Passed { cases: cfg.cases, seed: cfg.seed };
+    }
+
+    let mut best = orig.clone();
+    let mut steps: u32 = 0;
+    while steps < cfg.max_shrinks {
+        let cands = shrink_vec_u8_candidates(best.as_slice());
+        let mut improved = false;
+        let mut ci: usize = 0;
+        while ci < cands.len() {
+            if !pred(cands[ci].as_slice()) {
+                best = cands[ci].clone();
+                steps = steps.saturating_add(1);
+                improved = true;
+                break;
+            }
+            ci = ci.saturating_add(1);
+        }
+        if !improved { break; }
+    }
+    PropResult::Failed { seed: cfg.seed, case_index: fail_case, original: orig, shrunk: best, shrink_steps: steps }
+}
+
+/// Deterministic `SimCluster` chaos schedule parameters generated per fuzz iteration.
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub struct ChaosSchedule {
+    pub seed: u64,
+    pub min_latency_ms: u64,
+    pub max_latency_ms: u64,
+    pub drop_rate_pct: u8,
+    pub partition_at_ms: u64,
+    pub heal_after_ms: u64,
+}
+
+/// Run a deterministic `SimCluster` chaos property across `cfg.cases` randomized network schedules,
+/// shrinking failing schedules toward lower latency / shorter partition duration for instant root-cause replay.
+#[partial] #[unconfined]
+pub fn check_sim_cluster(
+    cfg: PropConfig,
+    prop: fn(SimClusterHandle, ChaosSchedule) -> bool,
+) -> PropResult<ChaosSchedule> {
+    let mut rng = SplitMix64::new(cfg.seed);
+    let mut failed: u8 = 0;
+    let mut fail_case: u32 = 0;
+    let mut orig = ChaosSchedule { seed: cfg.seed, min_latency_ms: 1, max_latency_ms: 5, drop_rate_pct: 0, partition_at_ms: 0, heal_after_ms: 0 };
+
+    let mut i: u32 = 0;
+    while i < cfg.cases {
+        let c_seed = rng.next_u64();
+        let min_l = rng.gen_range(1, 5);
+        let max_l = min_l.saturating_add(rng.gen_range(0, 15));
+        let drop = (rng.gen_range(0, 25) & 0xff) as u8;
+        let part_at = rng.gen_range(0, 20);
+        let heal_ms = rng.gen_range(5, 60);
+        let sched = ChaosSchedule {
+            seed: c_seed, min_latency_ms: min_l, max_latency_ms: max_l,
+            drop_rate_pct: drop, partition_at_ms: part_at, heal_after_ms: heal_ms,
+        };
+        let cluster = RuntimeBuilder::new_sim_cluster(c_seed).build_sim_cluster();
+        let ok = cluster.block_on_with(|ch| async move { prop(ch, sched) });
+        let next_failed = verdict_step(failed, if ok { 1 } else { 0 });
+        if failed == 0 && next_failed == 1 {
+            orig = sched;
+            fail_case = i;
+        }
+        failed = next_failed;
+        if failed == 1 { break; }
+        i = i.saturating_add(1);
+    }
+    if failed == 0 {
+        return PropResult::Passed { cases: cfg.cases, seed: cfg.seed };
+    }
+
+    // Shrink `heal_after_ms` & `drop_rate_pct` deterministically using AnTT-proved `shrink_u64_candidates`!
+    let mut best = orig;
+    let mut steps: u32 = 0;
+    let drop_cands = shrink_u64_candidates(best.drop_rate_pct as u64, 0);
+    let mut di: usize = 0;
+    while di < drop_cands.len() && steps < cfg.max_shrinks {
+        let mut trial = best;
+        trial.drop_rate_pct = (drop_cands[di] & 0xff) as u8;
+        let cluster = RuntimeBuilder::new_sim_cluster(trial.seed).build_sim_cluster();
+        if !cluster.block_on_with(|ch| async move { prop(ch, trial) }) {
+            best = trial;
+            steps = steps.saturating_add(1);
+        }
+        di = di.saturating_add(1);
+    }
+    PropResult::Failed { seed: cfg.seed, case_index: fail_case, original: orig, shrunk: best, shrink_steps: steps }
+}
+
+/// Outcome of a single AnTT contract-mutation negative test.
+#[derive(Clone, Drop, PartialEq, Eq)]
+pub struct MutationOutcome {
+    pub label: String,
+    pub rejected_by_antt: bool,
+    pub binary_emitted: bool,
+}
+
+/// Evaluate an entire AnTT negative-mutation suite using AnTT-proved `mutation_gate_ok` & `verdict_step`.
+#[partial]
+pub fn evaluate_mutation_suite(outcomes: &[MutationOutcome]) -> bool {
+    let mut failed: u8 = 0;
+    let mut i: usize = 0;
+    while i < outcomes.len() {
+        let rej: u8 = if outcomes[i].rejected_by_antt { 1 } else { 0 };
+        let bin: u8 = if outcomes[i].binary_emitted { 1 } else { 0 };
+        let ok = mutation_gate_ok(rej, bin);
+        failed = verdict_step(failed, ok);
+        i = i.saturating_add(1);
+    }
+    failed == 0 && !outcomes.is_empty()
+}

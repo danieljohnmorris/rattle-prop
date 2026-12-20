@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Guide &amp; Chaos — rattle-prop v0.1.0</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="stack-bar"><div class="stack-bar-inner"><span class="stack-brand">Rattle Verified Stack</span><nav class="stack-links"><a href="https://danieljohnmorris.github.io/rattle-async/">rattle-async</a><a href="https://danieljohnmorris.github.io/rattle-cli/">rattle-cli</a><a href="https://danieljohnmorris.github.io/rattle-tls/">rattle-tls</a><a href="https://danieljohnmorris.github.io/rattle-h2/">rattle-h2</a><a href="https://danieljohnmorris.github.io/rattle-pg/">rattle-pg</a><a href="https://danieljohnmorris.github.io/rattle-web/">rattle-web</a><a href="https://danieljohnmorris.github.io/rattle-sqlite/">rattle-sqlite</a><a href="https://danieljohnmorris.github.io/rattle-prop/" class="active">rattle-prop</a></nav></div></div>
+  <header class="site-header"><div class="header-inner"><a class="logo" href="index.html"><span>rattle-prop</span><span class="logo-ver">v0.1.0</span></a><nav class="nav-links"><a href="index.html">Overview</a><a href="guide.html" class="current">Guide &amp; Chaos</a><a href="proofs.html">AnTT Proofs</a><a href="https://github.com/danieljohnmorris/rattle-prop" class="nav-cta">GitHub</a></nav></div></header>
+  <main class="container" style="padding: 3rem 0 4rem;">
+    <h1>Property Testing, Minimal Shrinking &amp; SimCluster Chaos</h1>
+    <p class="lead">Combine formal AnTT contracts on state machines with deterministic randomized fuzzing over <code>rattle-async</code>'s virtual-clock <code>SimCluster</code>.</p>
+    <pre>python3 scripts/build.py tests/test_prop.rt --target arm64-macos -o build/test_prop &amp;&amp; build/test_prop</pre>
+  </main>
+  <footer class="site-footer"><div class="container"><span>rattle-prop v0.1.0 · Apache-2.0</span><a href="index.html">Back to overview</a></div></footer>
+  <script src="app.js"></script>
+</body>
+</html>
