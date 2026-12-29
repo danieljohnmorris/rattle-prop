@@ -10,12 +10,13 @@
 
 use rattle_async_sim_net::SimClusterHandle;
 use rattle_prop::{
-    ChaosSchedule, MutationOutcome, PropConfig, PropResult, check_sim_cluster, check_u64,
-    check_vec_u8, evaluate_mutation_suite,
+    ChaosSchedule, MutationOutcome, PropConfig, PropResult, SplitMix64, check_sim_cluster,
+    check_u64, check_vec_u8, evaluate_mutation_suite, shrink_vec_u8_candidates,
 };
 
 fn prop_in_range(x: u64) -> bool { x >= 10 && x <= 10_000 }
 fn prop_lt_42(x: u64) -> bool { x < 42 }
+fn prop_eq_100(x: u64) -> bool { x == 100 }
 
 #[partial]
 fn prop_no_byte_0xff(v: &[u8]) -> bool {
@@ -44,6 +45,14 @@ fn prop_sim_cluster_fails_high_drop(c: SimClusterHandle, sched: ChaosSchedule) -
     c.add_host("n2");
     c.set_drop_rate_pct(sched.drop_rate_pct);
     sched.drop_rate_pct < 12
+}
+
+#[partial]
+fn prop_sim_cluster_fails_long_heal(c: SimClusterHandle, sched: ChaosSchedule) -> bool {
+    c.add_host("n1");
+    c.add_host("n2");
+    c.set_latency_ms(sched.min_latency_ms, sched.max_latency_ms);
+    sched.heal_after_ms < 20
 }
 
 #[partial] #[unconfined]
@@ -90,16 +99,84 @@ fn main() -> u8 {
     }
     match check_sim_cluster(PropConfig::new(64, 0x2026_05), prop_sim_cluster_fails_high_drop) {
         PropResult::Failed { original, shrunk, shrink_steps, .. } => {
-            if shrunk.drop_rate_pct > original.drop_rate_pct || shrunk.drop_rate_pct < 12 {
-                println!("FAIL: sim chaos shrink invalid");
+            if shrunk.drop_rate_pct != 12 || shrunk.heal_after_ms != 0
+                || shrunk.partition_at_ms != 0 || shrunk.max_latency_ms != 0 || shrunk.min_latency_ms != 0
+            {
+                println!("FAIL: sim chaos shrink expected exact drop=12 & others=0, got drop={} heal={} part={} lat={}..{}",
+                    shrunk.drop_rate_pct, shrunk.heal_after_ms, shrunk.partition_at_ms, shrunk.min_latency_ms, shrunk.max_latency_ms);
                 return 1;
             }
-            println!("  [sim-chaos:shrink] drop_rate {}% -> shrunk {}% in {shrink_steps} steps OK", original.drop_rate_pct, shrunk.drop_rate_pct);
+            println!("  [sim-chaos:shrink] drop_rate {}% -> exact {}% (heal/lat -> 0) in {shrink_steps} steps OK", original.drop_rate_pct, shrunk.drop_rate_pct);
         }
         PropResult::Passed { .. } => { println!("FAIL: high-drop chaos prop did not trigger"); return 1; }
     }
+    match check_sim_cluster(PropConfig::new(64, 0x2026_06), prop_sim_cluster_fails_long_heal) {
+        PropResult::Failed { original, shrunk, shrink_steps, .. } => {
+            if shrunk.heal_after_ms != 20 || shrunk.drop_rate_pct != 0
+                || shrunk.min_latency_ms > shrunk.max_latency_ms
+            {
+                println!("FAIL: sim chaos heal shrink expected heal=20 drop=0, got heal={} drop={}", shrunk.heal_after_ms, shrunk.drop_rate_pct);
+                return 1;
+            }
+            println!("  [sim-chaos:heal] heal_after_ms {} -> exact {} in {shrink_steps} steps OK", original.heal_after_ms, shrunk.heal_after_ms);
+        }
+        PropResult::Passed { .. } => { println!("FAIL: long-heal chaos prop did not trigger"); return 1; }
+    }
 
-    // 5. AnTT contract-mutation gate evaluation
+    // 5. Security & silent-bug regressions:
+    // 5a. Full-width gen_range(0, u64::MAX) matches raw next_u64() bit-for-bit (u64::MAX reachable)
+    let mut r1 = SplitMix64::new(0x2026_07);
+    let mut r2 = SplitMix64::new(0x2026_07);
+    let mut gi: u32 = 0;
+    while gi < 128 {
+        if r1.gen_range(0, u64::MAX) != r2.next_u64() {
+            println!("FAIL: full-width gen_range(0, u64::MAX) diverged from raw u64");
+            return 1;
+        }
+        gi = gi.saturating_add(1);
+    }
+    let mut r3 = SplitMix64::new(0x2026_08);
+    let mut saw_max = false;
+    let mut mi: u32 = 0;
+    while mi < 64 {
+        if r3.gen_range(u64::MAX - 1, u64::MAX) == u64::MAX { saw_max = true; break; }
+        mi = mi.saturating_add(1);
+    }
+    if !saw_max {
+        println!("FAIL: gen_range(u64::MAX - 1, u64::MAX) never produced u64::MAX");
+        return 1;
+    }
+    println!("  [prng:full-width] gen_range(0, u64::MAX) reaches u64::MAX without overflow OK");
+
+    // 5b. Reversed range (lo > hi) MUST fail explicitly instead of silently passing; singleton lo == hi passes
+    match check_u64(PropConfig::new(10, 0x2026_09), 100, 10, prop_eq_100) {
+        PropResult::Failed { .. } => {}
+        PropResult::Passed { .. } => { println!("FAIL: reversed range [100, 10] silently passed"); return 1; }
+    }
+    match check_u64(PropConfig::new(10, 0x2026_09), 100, 100, prop_eq_100) {
+        PropResult::Passed { .. } => {}
+        PropResult::Failed { .. } => { println!("FAIL: singleton range [100, 100] failed"); return 1; }
+    }
+    println!("  [range:reversed] reversed range rejected, singleton range preserved OK");
+
+    // 5c. Bounded shrink_vec_u8_candidates memory budget (128 KiB input stays <= 1 MiB total)
+    let mut big: Vec<u8> = Vec::with_capacity(131_072);
+    let mut bi: usize = 0;
+    while bi < 131_072 { big.push(1); bi = bi.saturating_add(1); }
+    let cands = shrink_vec_u8_candidates(big.as_slice());
+    let mut total_bytes: usize = 0;
+    let mut ci: usize = 0;
+    while ci < cands.len() {
+        total_bytes = total_bytes.saturating_add(cands[ci].len());
+        ci = ci.saturating_add(1);
+    }
+    if total_bytes > 1_048_576 {
+        println!("FAIL: shrink_vec_u8_candidates exceeded 1 MiB budget: {total_bytes} bytes");
+        return 1;
+    }
+    println!("  [shrink:mem-bound] 128 KiB vector shrink candidates bounded to {total_bytes} bytes OK");
+
+    // 6. AnTT contract-mutation gate evaluation
     let good_suite = vec![
         MutationOutcome { label: String::from("m1"), rejected_by_antt: true, binary_emitted: false },
         MutationOutcome { label: String::from("m2"), rejected_by_antt: true, binary_emitted: false },

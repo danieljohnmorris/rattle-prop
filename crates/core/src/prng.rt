@@ -29,9 +29,13 @@ impl SplitMix64 {
     pub fn gen_range(&mut self, lo: u64, hi: u64) -> u64 {
         let raw = self.next_u64();
         if lo >= hi { return lo; }
-        if hi - lo >= 1_000_000_000_000 {
-            let span = hi.saturating_sub(lo).saturating_add(1);
-            return lo.saturating_add(raw % span);
+        let diff = hi - lo;
+        if diff == u64::MAX {
+            return raw;
+        }
+        if diff >= 1_000_000_000_000 {
+            let span = diff + 1;
+            return lo + (raw % span);
         }
         range_map_u64(raw, lo, hi)
     }
@@ -72,35 +76,54 @@ pub fn shrink_u64_candidates(x: u64, target: u64) -> Vec<u64> {
     out
 }
 
-/// Produce strictly shorter / smaller `Vec<u8>` shrink candidates using AnTT-proved `shrink_len_step` & `shrink_u64_step`.
+/// Maximum total candidate bytes materialized by `shrink_vec_u8_candidates` (1 MiB)
+/// to prevent 33x memory amplification on large vectors.
+pub const MAX_SHRINK_CANDIDATE_BYTES: usize = 1_048_576;
+
+/// Produce strictly shorter / smaller `Vec<u8>` shrink candidates using AnTT-proved `shrink_len_step` & `shrink_u64_step`,
+/// bounded by `MAX_SHRINK_CANDIDATE_BYTES`.
 #[partial]
 pub fn shrink_vec_u8_candidates(v: &[u8]) -> Vec<Vec<u8>> {
     let mut out: Vec<Vec<u8>> = Vec::new();
     if v.is_empty() { return out; }
     out.push(Vec::new());
-    let st = shrink_len_step(v.len() as u32);
-    let half = st.next_len as usize;
+    let mut used_bytes: usize = 0;
+    let half = if v.len() <= u32::MAX as usize {
+        shrink_len_step(v.len() as u32).next_len as usize
+    } else {
+        v.len() / 2
+    };
     if half > 0 && half < v.len() {
-        out.push(v[..half].to_vec());
-        out.push(v[half..].to_vec());
+        let right_len = v.len().saturating_sub(half);
+        if used_bytes.saturating_add(half) <= MAX_SHRINK_CANDIDATE_BYTES {
+            out.push(v[..half].to_vec());
+            used_bytes = used_bytes.saturating_add(half);
+        }
+        if used_bytes.saturating_add(right_len) <= MAX_SHRINK_CANDIDATE_BYTES {
+            out.push(v[half..].to_vec());
+            used_bytes = used_bytes.saturating_add(right_len);
+        }
     }
-    // Single-element removal
+    // Single-element removal (bounded by byte budget)
+    let rem_len = v.len().saturating_sub(1);
     let mut i: usize = 0;
-    while i < v.len() && i < 16 {
-        let mut removed = Vec::with_capacity(v.len().saturating_sub(1));
+    while i < v.len() && i < 16 && used_bytes.saturating_add(rem_len) <= MAX_SHRINK_CANDIDATE_BYTES {
+        let mut removed = Vec::with_capacity(rem_len);
         removed.extend_from_slice(&v[..i]);
         if i.saturating_add(1) < v.len() { removed.extend_from_slice(&v[i.saturating_add(1)..]); }
         out.push(removed);
+        used_bytes = used_bytes.saturating_add(rem_len);
         i = i.saturating_add(1);
     }
-    // Single-element value shrink toward 0
+    // Single-element value shrink toward 0 (bounded by byte budget)
     let mut j: usize = 0;
-    while j < v.len() && j < 16 {
+    while j < v.len() && j < 16 && used_bytes.saturating_add(v.len()) <= MAX_SHRINK_CANDIDATE_BYTES {
         if v[j] > 0 {
             let ns = shrink_u64_step(v[j] as u64, 0);
             let mut copy = v.to_vec();
             copy[j] = (ns.next & 0xff) as u8;
             out.push(copy);
+            used_bytes = used_bytes.saturating_add(v.len());
         }
         j = j.saturating_add(1);
     }
