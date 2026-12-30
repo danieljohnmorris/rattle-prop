@@ -19,9 +19,20 @@ pub struct PropConfig {
 }
 
 impl PropConfig {
-    pub fn new(cases: u32, seed: u64) -> PropConfig {
+    #[total]
+    pub fn new(cases: u32, seed: u64) -> PropConfig
+        ensures exact { (result.cases ≡ cases) × (result.seed ≡ seed) × (result.max_shrinks ≡ 256) }
+    {
         PropConfig { cases, seed, max_shrinks: 256 }
     }
+}
+
+/// Validate that a property-test run requests at least one case (`cases >= 1`).
+#[total]
+pub fn is_valid_prop_cases(cases: u32) -> bool
+    ensures exact { result ≡ ltb 0 cases }
+{
+    cases >= 1
 }
 
 #[derive(Clone, Drop, PartialEq, Eq)]
@@ -33,7 +44,7 @@ pub enum PropResult<T> {
 /// Property-test a `u64` predicate over `[lo, hi]`, shrinking any counterexample to the exact
 /// minimal failing value using AnTT-proved `shrink_u64_step` & `verdict_step`.
 #[partial]
-pub fn check_u64(cfg: PropConfig, lo: u64, hi: u64, pred: fn(u64) -> bool) -> PropResult<u64> {
+pub fn check_u64<F: Fn(u64) -> bool + Unconditional + Drop>(cfg: PropConfig, lo: u64, hi: u64, pred: F) -> PropResult<u64> {
     if lo > hi {
         return PropResult::Failed { seed: cfg.seed, case_index: 0, original: lo, shrunk: lo, shrink_steps: 0 };
     }
@@ -46,7 +57,7 @@ pub fn check_u64(cfg: PropConfig, lo: u64, hi: u64, pred: fn(u64) -> bool) -> Pr
     while i < cfg.cases {
         let v = rng.gen_range(lo, hi);
         let ok = pred(v);
-        let next_failed = verdict_step(failed, if ok { 1 } else { 0 });
+        let next_failed = verdict_step(if failed != 0 { 1 } else { 0 }, if ok { 1 } else { 0 });
         if failed == 0 && next_failed == 1 {
             orig = v;
             fail_case = i;
@@ -82,7 +93,7 @@ pub fn check_u64(cfg: PropConfig, lo: u64, hi: u64, pred: fn(u64) -> bool) -> Pr
 
 /// Property-test a `Vec<u8>` predicate (length `0..=max_len`), shrinking both length and elements.
 #[partial]
-pub fn check_vec_u8(cfg: PropConfig, max_len: usize, pred: fn(&[u8]) -> bool) -> PropResult<Vec<u8>> {
+pub fn check_vec_u8<F: Fn(&[u8]) -> bool + Unconditional + Drop>(cfg: PropConfig, max_len: usize, pred: F) -> PropResult<Vec<u8>> {
     let mut rng = SplitMix64::new(cfg.seed);
     let mut failed: u8 = 0;
     let mut fail_case: u32 = 0;
@@ -92,7 +103,7 @@ pub fn check_vec_u8(cfg: PropConfig, max_len: usize, pred: fn(&[u8]) -> bool) ->
     while i < cfg.cases {
         let v = rng.gen_bytes(max_len);
         let ok = pred(v.as_slice());
-        let next_failed = verdict_step(failed, if ok { 1 } else { 0 });
+        let next_failed = verdict_step(if failed != 0 { 1 } else { 0 }, if ok { 1 } else { 0 });
         if failed == 0 && next_failed == 1 {
             orig = v;
             fail_case = i;
@@ -162,7 +173,7 @@ pub fn check_vec_u8(cfg: PropConfig, max_len: usize, pred: fn(&[u8]) -> bool) ->
             scratch.extend_from_slice(best.as_slice());
             let mut j: usize = 0;
             let mut tried: usize = 0;
-            while j < best.len() && tried < 64 {
+            while j < best.len() && j < scratch.len() && tried < 64 {
                 if best[j] > 0 {
                     let ns = shrink_u64_step(best[j] as u64, 0);
                     let cand = (ns.next & 0xff) as u8;
@@ -173,7 +184,7 @@ pub fn check_vec_u8(cfg: PropConfig, max_len: usize, pred: fn(&[u8]) -> bool) ->
                         improved = true;
                         break;
                     }
-                    scratch[j] = best[j];
+                    if j < scratch.len() { scratch[j] = best[j]; }
                     tried = tried.saturating_add(1);
                 }
                 j = j.saturating_add(1);
@@ -198,9 +209,9 @@ pub struct ChaosSchedule {
 /// Run a deterministic `SimCluster` chaos property across `cfg.cases` randomized network schedules,
 /// shrinking failing schedules toward lower latency / shorter partition duration for instant root-cause replay.
 #[partial] #[unconfined]
-pub fn check_sim_cluster(
+pub fn check_sim_cluster<F: Fn(SimClusterHandle, ChaosSchedule) -> bool + Unconditional + Copy + Drop>(
     cfg: PropConfig,
-    prop: fn(SimClusterHandle, ChaosSchedule) -> bool,
+    prop: F,
 ) -> PropResult<ChaosSchedule> {
     let mut rng = SplitMix64::new(cfg.seed);
     let mut failed: u8 = 0;
@@ -221,7 +232,7 @@ pub fn check_sim_cluster(
         };
         let cluster = RuntimeBuilder::new_sim_cluster(c_seed).build_sim_cluster();
         let ok = cluster.block_on_with(|ch| async move { prop(ch, sched) });
-        let next_failed = verdict_step(failed, if ok { 1 } else { 0 });
+        let next_failed = verdict_step(if failed != 0 { 1 } else { 0 }, if ok { 1 } else { 0 });
         if failed == 0 && next_failed == 1 {
             orig = sched;
             fail_case = i;
@@ -363,7 +374,7 @@ pub fn evaluate_mutation_suite(outcomes: &[MutationOutcome]) -> bool {
         let rej: u8 = if outcomes[i].rejected_by_antt { 1 } else { 0 };
         let bin: u8 = if outcomes[i].binary_emitted { 1 } else { 0 };
         let ok = mutation_gate_ok(rej, bin);
-        failed = verdict_step(failed, ok);
+        failed = verdict_step(if failed != 0 { 1 } else { 0 }, ok);
         i = i.saturating_add(1);
     }
     failed == 0 && !outcomes.is_empty()

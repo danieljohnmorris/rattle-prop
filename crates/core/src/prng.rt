@@ -13,7 +13,10 @@ pub struct SplitMix64 {
 }
 
 impl SplitMix64 {
-    pub fn new(seed: u64) -> SplitMix64 {
+    #[total]
+    pub fn new(seed: u64) -> SplitMix64
+        ensures exact { result.state ≡ cond (eqb seed 0) 11400714819323198485 seed }
+    {
         SplitMix64 { state: if seed == 0 { 0x9e37_79b9_7f4a_7c15 } else { seed } }
     }
 
@@ -44,7 +47,8 @@ impl SplitMix64 {
 
     #[partial]
     pub fn gen_bytes(&mut self, max_len: usize) -> Vec<u8> {
-        let len = self.gen_range(0, max_len as u64) as usize;
+        let raw_len = self.gen_range(0, max_len as u64);
+        let len = if raw_len > (max_len as u64) { max_len } else { raw_len as usize };
         let mut out = Vec::with_capacity(len);
         let mut i: usize = 0;
         while i < len {

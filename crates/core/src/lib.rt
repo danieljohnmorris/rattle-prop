@@ -11,3 +11,46 @@ pub use crate::laws::{
     verdict_step,
 };
 pub use crate::prng::{SplitMix64, shrink_u64_candidates, shrink_vec_u8_candidates};
+
+#[test]
+fn test_prop_core_shrink_u64_and_len() {
+    assert_eq!(shrink_u64_step(100, 10), ShrinkStep { next: 55, done: 0 });
+    assert_eq!(shrink_u64_step(10, 10), ShrinkStep { next: 10, done: 1 });
+    assert_eq!(shrink_len_step(9), ShrinkLenStep { next_len: 4, done: 0 });
+    assert_eq!(shrink_len_step(0), ShrinkLenStep { next_len: 0, done: 1 });
+}
+
+#[test]
+fn test_prop_core_range_map_and_verdict() {
+    assert_eq!(range_map_u64(42, 7, 7), 7);
+    let r = range_map_u64(123_456, 10, 20);
+    assert!(r >= 10 && r <= 20);
+    assert_eq!(verdict_step(0, 1), 0);
+    assert_eq!(verdict_step(0, 0), 1);
+    assert_eq!(verdict_step(1, 1), 1);
+}
+
+#[test]
+fn test_prop_core_mutation_gate() {
+    assert_eq!(mutation_gate_ok(1, 0), 1);
+    assert_eq!(mutation_gate_ok(1, 1), 0);
+    assert_eq!(mutation_gate_ok(0, 0), 0);
+}
+
+#[test]
+fn test_prop_core_splitmix64_deterministic() {
+    let mut a = SplitMix64::new(0);
+    let mut b = SplitMix64::new(0);
+    assert_eq!(a.next_u64(), b.next_u64());
+    assert_eq!(a.gen_range(5, 50), b.gen_range(5, 50));
+}
+
+#[test]
+fn test_prop_core_shrink_candidates() {
+    let u = shrink_u64_candidates(100, 0);
+    assert!(!u.is_empty());
+    assert_eq!(u[0], 0);
+    let v = shrink_vec_u8_candidates(&[10, 20, 30, 40]);
+    assert!(!v.is_empty());
+    assert!(v[0].is_empty());
+}

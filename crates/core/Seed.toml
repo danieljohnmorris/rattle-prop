@@ -1,6 +1,6 @@
 [seed]
 name = "rattle_prop_core"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2026"
 kind = "lib"
 description = "Zero-OS-dep, AnTT-verified property testing, provably terminating shrinking, SplitMix64 PRNG, and contract-mutation core."

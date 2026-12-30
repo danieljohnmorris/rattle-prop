@@ -13,5 +13,51 @@ pub use rattle_prop_core::{
 };
 pub use runner::{
     ChaosSchedule, MutationOutcome, PropConfig, PropResult, check_sim_cluster, check_u64,
-    check_vec_u8, evaluate_mutation_suite,
+    check_vec_u8, evaluate_mutation_suite, is_valid_prop_cases,
 };
+
+#[test]
+fn test_prop_config_and_cases_valid() {
+    let cfg = PropConfig::new(100, 42);
+    assert_eq!(cfg.cases, 100);
+    assert_eq!(cfg.seed, 42);
+    assert_eq!(cfg.max_shrinks, 256);
+    assert!(is_valid_prop_cases(1));
+    assert!(!is_valid_prop_cases(0));
+}
+
+#[test]
+fn test_prop_check_u64_passes() {
+    fn always_ok(x: u64) -> bool { x >= 10 && x <= 100 }
+    let res = check_u64(PropConfig::new(50, 7), 10, 100, always_ok);
+    assert_eq!(res, PropResult::Passed { cases: 50, seed: 7 });
+}
+
+#[test]
+fn test_prop_check_u64_shrinks_counterexample() {
+    fn lt_fifty(x: u64) -> bool { x < 50 }
+    let res = check_u64(PropConfig::new(100, 9), 0, 1000, lt_fifty);
+    match res {
+        PropResult::Failed { shrunk, .. } => assert_eq!(shrunk, 50),
+        PropResult::Passed { .. } => panic!("expected failure"),
+    }
+}
+
+#[test]
+fn test_prop_check_vec_u8_shrinks() {
+    fn short_only(b: &[u8]) -> bool { b.len() < 3 }
+    let res = check_vec_u8(PropConfig::new(64, 11), 16, short_only);
+    match res {
+        PropResult::Failed { shrunk, .. } => assert_eq!(shrunk.len(), 3),
+        PropResult::Passed { .. } => panic!("expected failure"),
+    }
+}
+
+#[test]
+fn test_prop_mutation_suite_gate() {
+    let ok = [
+        MutationOutcome { label: String::from("m1"), rejected_by_antt: true, binary_emitted: false },
+        MutationOutcome { label: String::from("m2"), rejected_by_antt: true, binary_emitted: false },
+    ];
+    assert!(evaluate_mutation_suite(&ok));
+}

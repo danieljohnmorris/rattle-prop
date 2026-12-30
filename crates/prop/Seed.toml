@@ -1,6 +1,6 @@
 [seed]
 name = "rattle_prop"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2026"
 kind = "lib"
 description = "Pure-Rattle, zero-C, AnTT-verified property testing, provably terminating shrinking, SimCluster chaos fuzzing, and contract-mutation harness."
@@ -12,6 +12,9 @@ keywords = ["property-testing", "fuzzing", "shrinking", "testing", "simcluster",
 rattle = "0.1.0"
 
 [dependencies]
-rattle_async = "^0.5.0"
-rattle_async_sim_net = "^0.5.0"
-rattle_prop_core = "^0.1.0"
+rattle_async = "^0.8.0"
+rattle_async_sim_net = "^0.8.0"
+rattle_prop_core = "^0.2.0"
+
+[policy]
+level = "proved"

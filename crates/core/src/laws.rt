@@ -13,12 +13,14 @@ pub struct ShrinkStep {
 
 /// Proved binary-search integer shrink toward `target`:
 /// when `x > target`, `target <= next < x` (strict measure decrease -> provably terminating!).
+#[total]
 pub fn shrink_u64_step(x: u64, target: u64) -> ShrinkStep
     requires ordered { target ≤ x }
-    ensures is_bool { result.done ≤ 1 }
-    ensures above_target { result.next ≥ target }
-    ensures strictly_decreases { (x > target) → (result.next < x) × (result.done ≡ 0) }
-    ensures stops_at_target { (x ≡ target) → (result.next ≡ target) × (result.done ≡ 1) }
+    ensures exact {
+        result ≡ cond (eqb x target)
+            (record { next = target; done = 1 })
+            (record { next = target + ((x - target) / 2); done = 0 })
+    }
 {
     if x == target {
         ShrinkStep { next: target, done: 1 }
@@ -36,10 +38,13 @@ pub struct ShrinkLenStep {
 }
 
 /// Proved collection length shrink: strictly decreases `len` whenever `len > 0`, terminating at `0`.
+#[total]
 pub fn shrink_len_step(len: u32) -> ShrinkLenStep
-    ensures is_bool { result.done ≤ 1 }
-    ensures strictly_decreases { (len > 0) → (result.next_len < len) × (result.done ≡ 0) }
-    ensures stops_at_zero { (len ≡ 0) → (result.next_len ≡ 0) × (result.done ≡ 1) }
+    ensures exact {
+        result ≡ cond (eqb len 0)
+            (record { next_len = 0; done = 1 })
+            (record { next_len = len / 2; done = 0 })
+    }
 {
     if len == 0 {
         ShrinkLenStep { next_len: 0, done: 1 }
@@ -49,10 +54,10 @@ pub fn shrink_len_step(len: u32) -> ShrinkLenStep
 }
 
 /// Proved bounded range mapping: maps arbitrary 64-bit PRNG output strictly inside `[lo, hi]`.
+#[total]
 pub fn range_map_u64(raw: u64, lo: u64, hi: u64) -> u64
     requires valid_range { (lo ≤ hi) × (hi - lo < 1000000000000) }
-    ensures within_bounds { (result ≥ lo) × (result ≤ hi) }
-    ensures singleton_exact { (lo ≡ hi) → (result ≡ lo) }
+    ensures exact { result ≡ cond (eqb lo hi) lo (lo + (raw % ((hi - lo) + 1))) }
 {
     if lo == hi {
         lo
@@ -64,22 +69,20 @@ pub fn range_map_u64(raw: u64, lo: u64, hi: u64) -> u64
 
 /// Proved monotonic property-test verdict: once any case fails (`prev_failed == 1`),
 /// no subsequent passing case can ever reset the suite to passing.
+#[total]
 pub fn verdict_step(prev_failed: u8, case_passed: u8) -> u8
     requires is_bool { (prev_failed ≤ 1) × (case_passed ≤ 1) }
-    ensures out_bool { result ≤ 1 }
-    ensures failure_sticky { (prev_failed ≡ 1) → (result ≡ 1) }
-    ensures records_new_fail { (case_passed ≡ 0) → (result ≡ 1) }
-    ensures stays_pass { (prev_failed ≡ 0) × (case_passed ≡ 1) → (result ≡ 0) }
+    ensures exact { result ≡ cond (eqb prev_failed 1 || eqb case_passed 0) 1 0 }
 {
     if prev_failed == 1 || case_passed == 0 { 1 } else { 0 }
 }
 
 /// Proved contract-mutation gate: a negative proof mutation passes ONLY iff AnTT rejected it
 /// (`rejected == 1`) AND zero binary was emitted (`binary_emitted == 0`).
+#[total]
 pub fn mutation_gate_ok(rejected: u8, binary_emitted: u8) -> u8
     requires is_bool { (rejected ≤ 1) × (binary_emitted ≤ 1) }
-    ensures out_bool { result ≤ 1 }
-    ensures exact_soundness { (result ≡ 1) ↔ ((rejected ≡ 1) × (binary_emitted ≡ 0)) }
+    ensures exact { result ≡ cond (eqb rejected 1 && eqb binary_emitted 0) 1 0 }
 {
     if rejected == 1 && binary_emitted == 0 { 1 } else { 0 }
 }
