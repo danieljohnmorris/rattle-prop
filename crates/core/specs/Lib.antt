@@ -1,8 +1,10 @@
 -- Copyright 2026 Daniel Morris
 -- SPDX-License-Identifier: Apache-2.0
-from Prim.Native.Nat use ℕ
-from RattleGenerated.Prelude use Bool, List, [], ◌∷◌, true, false, length, bit_xor, cond, eqb, ltb, not, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌
+from Prim.Native.Nat use ℕ, zero, suc
+from RattleGenerated.Prelude use Bool, List, [], ◌∷◌, ◌++◌, Option, Some, None, true, false, length, take, drop, bit_xor, cond, eqb, ltb, not, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌&&◌, ◌||◌
+from native.List use get_elem?
 pub from native.List use get_or
+from Rattle.core.specs.slice use set as list_set
 
 abbrev pub mod64 : ℕ → ℕ
 mod64 x = x % 18446744073709551616
@@ -21,6 +23,73 @@ gen_range_val raw lo hi =
     cond (not (ltb lo hi)) lo
         (cond (eqb (hi - lo) 18446744073709551615) raw
             (lo + (raw % ((hi - lo) + 1))))
+
+unfoldable pub splitmix_advance : ℕ → ℕ → ℕ
+splitmix_advance st zero = st
+splitmix_advance st (suc i) = splitmix_next (splitmix_advance st i)
+
+unfoldable pub splitmix_bytes : ℕ → ℕ → List ℕ
+splitmix_bytes _ zero = []
+splitmix_bytes st (suc i) = splitmix_bytes st i ++ ((splitmix_mix (splitmix_advance st (suc i)) % 256) ∷ [])
+
+abbrev pub clamp_len : ℕ → ℕ → ℕ
+clamp_len raw max_len = cond (ltb max_len raw) max_len raw
+
+unfoldable pub shrink_u64_steps : ℕ → ℕ → ℕ → ℕ → List ℕ
+shrink_u64_steps _ _ _ zero = []
+shrink_u64_steps x target cur (suc fuel) =
+    cond (not (ltb target cur)) [] (
+        let nxt = target + ((cur - target) / 2) in
+        let item = cond (ltb target nxt && ltb nxt x) (nxt ∷ []) [] in
+        cond (eqb nxt cur) item (item ++ shrink_u64_steps x target nxt fuel)
+    )
+
+abbrev pub shrink_u64_exact : ℕ → ℕ → List ℕ
+shrink_u64_exact x target =
+    cond (not (ltb target x)) [] (
+        let mid = shrink_u64_steps x target x 64 in
+        let last = cond (ltb (target + 1) x) ((x - 1) ∷ []) [] in
+        (target ∷ []) ++ mid ++ last
+    )
+
+abbrev pub max_shrink_bytes : ℕ
+max_shrink_bytes = 1048576
+
+unfoldable pub remove_cands_acc : List (List ℕ) → List ℕ → ℕ → ℕ → ℕ → (List (List ℕ) × ℕ)
+remove_cands_acc acc _ _ used zero = (acc, used)
+remove_cands_acc acc v i used (suc fuel) =
+    let rem_len = length v - 1 in
+    cond (ltb i (length v) && not (ltb max_shrink_bytes rem_len) && not (ltb (max_shrink_bytes - rem_len) used)) (
+        let p = take i v in
+        let removed = cond (ltb (i + 1) (length v)) (p ++ drop (i + 1) v) p in
+        remove_cands_acc (acc ++ (removed ∷ [])) v (i + 1) (used + rem_len) fuel
+    ) (acc, used)
+
+unfoldable pub shrink_elem_cands_acc : List (List ℕ) → List ℕ → ℕ → ℕ → ℕ → (List (List ℕ) × ℕ)
+shrink_elem_cands_acc acc _ _ used zero = (acc, used)
+shrink_elem_cands_acc acc v j used (suc fuel) =
+    cond (ltb j (length v) && not (ltb max_shrink_bytes (length v)) && not (ltb (max_shrink_bytes - length v) used)) (
+        elim (get_elem? v j) [
+            Some vj ↦ cond (ltb 0 vj) (
+                let shrunk = list_set v j ((vj / 2) % 256) in
+                shrink_elem_cands_acc (acc ++ (shrunk ∷ [])) v (j + 1) (used + length v) fuel
+            ) (shrink_elem_cands_acc acc v (j + 1) used fuel)
+          | None ↦ (acc, used)
+        ]
+    ) (acc, used)
+
+abbrev pub shrink_vec_u8_exact : List ℕ → List (List ℕ)
+shrink_vec_u8_exact v =
+    cond (eqb (length v) 0) [] (
+        let half = length v / 2 in
+        let has_half = ltb 0 half && ltb half (length v) in
+        let right_len = length v - half in
+        let p1 : List (List ℕ) × ℕ = cond (has_half && not (ltb max_shrink_bytes half)) (([] ∷ []) ++ (take half v ∷ []), half) (([] ∷ []), 0) in
+        let p2 : List (List ℕ) × ℕ = cond (has_half && not (ltb max_shrink_bytes right_len) && not (ltb (max_shrink_bytes - right_len) p1.1)) (p1.0 ++ (drop half v ∷ []), p1.1 + right_len) p1 in
+        let p3 = remove_cands_acc p2.0 v 0 p2.1 16 in
+        let p4 = shrink_elem_cands_acc p3.0 v 0 p3.1 16 in
+        p4.0
+    )
 
 abbrev pub head_is_empty : List (List ℕ) → Bool
 head_is_empty xs =

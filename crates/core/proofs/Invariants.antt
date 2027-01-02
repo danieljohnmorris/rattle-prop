@@ -1,0 +1,26 @@
+-- Copyright 2026 Daniel Morris
+-- SPDX-License-Identifier: Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use length, take, ◌≡◌, ◌≤◌, ◌++◌
+from Rattle.rattle_prop_core.specs use splitmix_next, splitmix_advance, splitmix_bytes
+from Rattle.rattle_prop_core.crate.given use
+    prng-impl-SplitMix64-gen_bytes-given,
+    prng-push_bytes-given
+
+abbrev pub prng-impl-SplitMix64-gen_bytes {𝓁} : prng-impl-SplitMix64-gen_bytes-given {𝓁, _}
+prng-impl-SplitMix64-gen_bytes = record {
+    loop-i = λ now.
+        let st1 = splitmix_next now.args.self.old.state in
+        (now.i ≤ now.len)
+        × (now.self.old.state ≡ splitmix_advance st1 now.i)
+        × (now.out ≡ splitmix_bytes st1 now.i);
+}
+
+abbrev pub prng-push_bytes {𝓁} : prng-push_bytes-given {𝓁, _}
+prng-push_bytes = record {
+    loop-i = λ now.
+        (now.i ≤ length now.args.s.now)
+        × (now.out.old ≡ now.args.out.old ++ take now.i now.args.s.now);
+}

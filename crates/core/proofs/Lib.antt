@@ -1,4 +1,79 @@
 -- Copyright 2026 Daniel Morris
 -- SPDX-License-Identifier: Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
 
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Prim.Native.Nat use ℕ, zero, suc
+from RattleGenerated.Prelude use List, [], ◌∷◌, ◌++◌, Option, Some, length, take, ◌≡◌, ◌<◌, refl
+from native.List use get_elem?, take-length
+from std.List use append-nil, append_assoc
+from Rattle.rattle_prop_core.specs use
+    splitmix_next, splitmix_advance, splitmix_bytes, clamp_len,
+    shrink_u64_steps, shrink_u64_exact, max_shrink_bytes,
+    remove_cands_acc, shrink_elem_cands_acc, shrink_vec_u8_exact
+from Rattle.rattle_prop_core.crate.needs use
+    prng-impl-SplitMix64-gen_bytes-loop-i-init-goal,
+    prng-impl-SplitMix64-gen_bytes-loop-i-preserved-goal,
+    prng-push_shrink_u64_steps-returns-clause-exact-goal,
+    prng-shrink_u64_candidates-returns-clause-exact-goal,
+    prng-push_bytes-loop-i-init-goal,
+    prng-push_bytes-loop-i-preserved-goal,
+    prng-push_bytes-returns-clause-exact-goal,
+    prng-push_removed_cands-returns-clause-exact-goal,
+    prng-push_shrunk_elem_cands-returns-clause-exact-goal,
+    prng-shrink_vec_u8_candidates-returns-clause-exact-goal
+
+take-snoc : {A : Type 0} (xs : List A) (i : ℕ) (v : A) → get_elem? xs i ≡ Some v → take (suc i) xs ≡ take i xs ++ (v ∷ [])
+unfolding native.List.get_elem?
+take-snoc [] zero v h = absurd (grind (h))
+take-snoc [] (suc _) v h = absurd (grind (h))
+take-snoc (x ∷ _) zero v h = grind (h)
+take-snoc (x ∷ xs) (suc i) v h = grind (take-snoc xs i v h)
+
+pub prng-impl-SplitMix64-gen_bytes-loop-i-init {𝓁} : prng-impl-SplitMix64-gen_bytes-loop-i-init-goal {𝓁}
+unfolding splitmix_advance splitmix_bytes
+prng-impl-SplitMix64-gen_bytes-loop-i-init k = (omega, grind, grind)
+
+pub prng-impl-SplitMix64-gen_bytes-loop-i-preserved {𝓁} : prng-impl-SplitMix64-gen_bytes-loop-i-preserved-goal {𝓁}
+unfolding splitmix_advance splitmix_bytes
+prng-impl-SplitMix64-gen_bytes-loop-i-preserved k =
+    let next : k.saturating_add-i.result ≡ suc k.loop-i.i = grind (k.saturating_add-i.ensures.value, k.loop-i-test.is, k.ranges.max_len, k.target-width) in
+    (omega, grind (next), grind (next))
+
+pub prng-push_shrink_u64_steps-returns-clause-exact {𝓁} : prng-push_shrink_u64_steps-returns-clause-exact-goal {𝓁}
+unfolding shrink_u64_steps
+prng-push_shrink_u64_steps-returns-clause-exact k = grind (append-nil, append_assoc)
+
+pub prng-shrink_u64_candidates-returns-clause-exact {𝓁} : prng-shrink_u64_candidates-returns-clause-exact-goal {𝓁}
+unfolding shrink_u64_exact
+prng-shrink_u64_candidates-returns-clause-exact k = grind (append-nil, append_assoc)
+
+pub prng-push_bytes-loop-i-init {𝓁} : prng-push_bytes-loop-i-init-goal {𝓁}
+prng-push_bytes-loop-i-init k = (omega, grind (append-nil k.args.out.old))
+
+pub prng-push_bytes-loop-i-preserved {𝓁} : prng-push_bytes-loop-i-preserved-goal {𝓁}
+prng-push_bytes-loop-i-preserved k =
+    let inv = k.loop-i.invariant in
+    let lt : k.loop-i.i < length k.args.s.now = grind (k.loop-i-test.is, k.len.ensures.value) in
+    let next : k.saturating_add-i.result ≡ suc k.loop-i.i = grind (k.saturating_add-i.ensures.value, lt, k.ranges.s-length, k.target-width) in
+    let ts = take-snoc k.args.s.now k.loop-i.i k.element-s.value k.element-s.is in
+    (omega only (lt, next), grind (inv.1, next, ts, append_assoc k.args.out.old (take k.loop-i.i k.args.s.now) (k.element-s.value ∷ [])))
+
+pub prng-push_bytes-returns-clause-exact {𝓁} : prng-push_bytes-returns-clause-exact-goal {𝓁}
+prng-push_bytes-returns-clause-exact k =
+    let inv = k.loop-i.invariant in
+    let eq : k.loop-i.i ≡ length k.args.s.now = grind (k.loop-i-test.is, k.len.ensures.value, inv.0) in
+    grind (inv.1, eq, take-length k.args.s.now)
+
+pub prng-push_removed_cands-returns-clause-exact {𝓁} : prng-push_removed_cands-returns-clause-exact-goal {𝓁}
+unfolding remove_cands_acc max_shrink_bytes
+prng-push_removed_cands-returns-clause-exact k = (grind, grind, grind)
+
+pub prng-push_shrunk_elem_cands-returns-clause-exact {𝓁} : prng-push_shrunk_elem_cands-returns-clause-exact-goal {𝓁}
+unfolding shrink_elem_cands_acc max_shrink_bytes
+prng-push_shrunk_elem_cands-returns-clause-exact k = (grind, grind, grind)
+
+pub prng-shrink_vec_u8_candidates-returns-clause-exact {𝓁} : prng-shrink_vec_u8_candidates-returns-clause-exact-goal {𝓁}
+unfolding shrink_vec_u8_exact max_shrink_bytes
+prng-shrink_vec_u8_candidates-returns-clause-exact k = grind
