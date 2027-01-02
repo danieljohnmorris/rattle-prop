@@ -1,0 +1,27 @@
+-- Copyright 2026 Daniel Morris
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use Bool, List, [], ◌∷◌, true, false, length, bit_xor, cond, eqb, ltb, not, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌
+pub from native.List use get_or
+
+abbrev pub mod64 : ℕ → ℕ
+mod64 x = x % 18446744073709551616
+
+abbrev pub splitmix_next : ℕ → ℕ
+splitmix_next st = mod64 (st + 11400714819323198485)
+
+abbrev pub splitmix_mix : ℕ → ℕ
+splitmix_mix s =
+    let z1 = mod64 ((bit_xor s (s / 1073741824)) * 13787848793156543929) in
+    let z2 = mod64 ((bit_xor z1 (z1 / 134217728)) * 10723151780598845931) in
+    bit_xor z2 (z2 / 2147483648)
+
+abbrev pub gen_range_val : ℕ → ℕ → ℕ → ℕ
+gen_range_val raw lo hi =
+    cond (not (ltb lo hi)) lo
+        (cond (eqb (hi - lo) 18446744073709551615) raw
+            (lo + (raw % ((hi - lo) + 1))))
+
+abbrev pub head_is_empty : List (List ℕ) → Bool
+head_is_empty xs =
+    elim xs [ [] ↦ false | h ∷ _ ↦ eqb (length h) 0 ]
